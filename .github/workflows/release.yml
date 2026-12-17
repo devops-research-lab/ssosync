@@ -1,160 +1,147 @@
-# .github/workflows/release.yaml
 name: release
-
 on:
-  push:
-    tags:
-      - '*'
-
+  push: null
 permissions:
   contents: write
   id-token: write
-
 jobs:
   test:
     runs-on: ubuntu-latest
     steps:
-      - name: Check out code
-        uses: actions/checkout@v7
+    - name: Check out code
+      uses: actions/checkout@v7
+    - name: Setup Go
+      uses: actions/setup-go@v7
+      with:
+        go-version-file: go.mod
+    - name: Cache development tools
+      uses: actions/cache@v6
+      with:
+        path: .bin
+        key: ${{ runner.os }}-tools-${{ hashFiles('Makefile') }}
+        restore-keys: '${{ runner.os }}-tools-
 
-      - name: Setup Go
-        uses: actions/setup-go@v7
-        with:
-          go-version-file: 'go.mod'
-
-      - name: Cache development tools
-        uses: actions/cache@v6
-        with:
-          path: .bin
-          key: ${{ runner.os }}-tools-${{ hashFiles('Makefile') }}
-          restore-keys: |
-            ${{ runner.os }}-tools-
-
-      - name: Run CI pipeline
-        run: make test-coverage
-        
-      - name: Upload coverage HTML report
-        uses: actions/upload-artifact@v7
-        with:
-          name: coverage-report
-          path: coverage.html
-          retention-days: 30
-
+          '
+    - name: Run CI pipeline
+      run: make test-coverage
+    - name: Upload coverage HTML report
+      uses: actions/upload-artifact@v7
+      with:
+        name: coverage-report
+        path: coverage.html
+        retention-days: 30
   release:
     runs-on: ubuntu-latest
-    needs: [ test ]
+    needs:
+    - test
     steps:
-      - name: Checkout
-        uses: actions/checkout@v7
-        
-      - name: Unshallow
-        run: git fetch --prune --unshallow
-        
-      - name: Set up Go
-        uses: actions/setup-go@v7
-        with:
-          go-version-file: 'go.mod'
+    - name: Checkout
+      uses: actions/checkout@v7
+    - name: Unshallow
+      run: git fetch --prune --unshallow
+    - name: Set up Go
+      uses: actions/setup-go@v7
+      with:
+        go-version-file: go.mod
+    - name: Cache development tools
+      uses: actions/cache@v6
+      with:
+        path: .bin
+        key: ${{ runner.os }}-tools-${{ hashFiles('Makefile') }}
+        restore-keys: '${{ runner.os }}-tools-
 
-
-      - name: Cache development tools
-        uses: actions/cache@v6
-        with:
-          path: .bin
-          key: ${{ runner.os }}-tools-${{ hashFiles('Makefile') }}
-          restore-keys: |
-            ${{ runner.os }}-tools-
-          
-      - name: Create release
-        run: make release
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-
+          '
+    - name: Create release
+      run: make release
+      env:
+        GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
   sar:
     runs-on: ubuntu-latest
-    needs: [ release ]
+    needs:
+    - release
     steps:
-      - name: configure AWS creds
-        uses: aws-actions/configure-aws-credentials@v6.1.1
-        with:
-          audience: sts.amazonaws.com
-          aws-region: us-east-2
-          role-to-assume: arn:aws:iam::004480582608:role/SSOSync-GitHubActions
-          role-duration-seconds: 7200
-      - name: Start CodePipeline
-        uses: moia-oss/aws-codepipeline-trigger@v2.1.0
-        with:
-          pipeline: SSOSync-Build
-          wait: true # optional (default: false)
-          follow-codebuild: false # optional (default: false)
-
+    - name: configure AWS creds
+      uses: aws-actions/configure-aws-credentials@v6.1.1
+      with:
+        audience: sts.amazonaws.com
+        aws-region: us-east-2
+        role-to-assume: arn:aws:iam::004480582608:role/SSOSync-GitHubActions
+        role-duration-seconds: 7200
+    - name: Start CodePipeline
+      uses: moia-oss/aws-codepipeline-trigger@v2.1.0
+      with:
+        pipeline: SSOSync-Build
+        wait: true
+        follow-codebuild: false
   post_release:
     runs-on: ubuntu-latest
-    needs: [ release ]
-    # Skip prerelease tags (e.g. v3.0.0-rc.1); only run for final releases.
+    needs:
+    - release
     if: ${{ !contains(github.ref_name, '-') }}
     permissions:
       contents: write
       pull-requests: write
     steps:
-      - name: Checkout code
-        uses: actions/checkout@v7
-        with:
-          ref: master
-          # Value already defaults to true, but `persist-credentials` is required to push new commits to the repository.
-          persist-credentials: true
+    - name: Checkout code
+      uses: actions/checkout@v7
+      with:
+        ref: master
+        persist-credentials: true
+    - name: Fetch SEMANTIC_VERSION
+      env:
+        TAG_NAME: ${{ github.ref_name }}
+      run: 'echo "SEMANTIC_VERSION=${TAG_NAME#v}" >> "$GITHUB_ENV"
 
-      - name: Fetch SEMANTIC_VERSION
-        env:
-          TAG_NAME: ${{ github.ref_name }}
-        run: |
-          echo "SEMANTIC_VERSION=${TAG_NAME#v}" >> "$GITHUB_ENV"
+        '
+    - name: Show SemanticVersion
+      run: 'echo "env.SemanticVersion: ${{ env.SEMANTIC_VERSION }}"
 
-      - name: Show SemanticVersion
-        run: |
-          echo "env.SemanticVersion: ${{ env.SEMANTIC_VERSION }}"
+        '
+    - name: Show current SemanticVersion
+      run: git grep -n -A1 -e "#SemanticVersion" -- quick-start || true
+    - name: Update Templates
+      run: 'git grep -lr -e ''#SemanticVersion'' -- quick-start | xargs sed -i -E -e "/^[[:space:]]*#[[:space:]]*Semantic
+        ?Version[[:space:]]*$/{
 
-      - name: Show current SemanticVersion
-        run: git grep -n -A1 -e "#SemanticVersion" -- quick-start || true
+        n
 
-      - name: Update Templates
-        run: |
-          git grep -lr -e '#SemanticVersion' -- quick-start | xargs sed -i -E -e "/^[[:space:]]*#[[:space:]]*Semantic ?Version[[:space:]]*$/{
-          n
-          /^[[:space:]]*Default: ${{ env.SEMANTIC_VERSION }}$/b
-          s/^([[:space:]]*Default: ).*$/\1${{ env.SEMANTIC_VERSION }}/
-          n
-          a\\      - ${{ env.SEMANTIC_VERSION }}
-          }"
+        /^[[:space:]]*Default: ${{ env.SEMANTIC_VERSION }}$/b
 
-      - name: Show Templates SemanticVersion
-        run: git grep -n -A1 -e "#SemanticVersion" -- quick-start || true
+        s/^([[:space:]]*Default: ).*$/\1${{ env.SEMANTIC_VERSION }}/
 
-      # Rename the top "## Unreleased" heading to the tag's version; only that line changes.
-      - name: Rename CHANGELOG Unreleased section
-        env:
-          TAG_NAME: ${{ github.ref_name }}
-        run: |
-          if grep -qxF -- "## ${TAG_NAME}" CHANGELOG.md; then
-            echo "CHANGELOG.md already has '## ${TAG_NAME}', not renaming"
-          elif ! grep -qxF -- '## Unreleased' CHANGELOG.md; then
-            echo "::warning::CHANGELOG.md has no '## Unreleased' heading, not renaming"
-          else
-            sed -i "0,/^## Unreleased\$/s||## ${TAG_NAME}|" CHANGELOG.md
-            git diff -- CHANGELOG.md
-          fi
+        n
 
-      - name: Create Pull Request
-        uses: peter-evans/create-pull-request@v8
-        with:
-          branch: post-release/${{ github.ref_name }}
-          base: master
-          commit-message: Update CHANGELOG and Quick Start templates
-          title: "chore: post-release updates for ${{ github.ref_name }}"
-          body: |
-            Automated post-release updates for `${{ github.ref_name }}`:
+        a\\      - ${{ env.SEMANTIC_VERSION }}
 
-            - Rename `## Unreleased` in CHANGELOG.md to `## ${{ github.ref_name }}`
-            - Update Quick Start template SemanticVersion
-          add-paths: |
-            CHANGELOG.md
-            quick-start
+        }"
+
+        '
+    - name: Show Templates SemanticVersion
+      run: git grep -n -A1 -e "#SemanticVersion" -- quick-start || true
+    - name: Rename CHANGELOG Unreleased section
+      env:
+        TAG_NAME: ${{ github.ref_name }}
+      run: "if grep -qxF -- \"## ${TAG_NAME}\" CHANGELOG.md; then\n  echo \"CHANGELOG.md already has '##\
+        \ ${TAG_NAME}', not renaming\"\nelif ! grep -qxF -- '## Unreleased' CHANGELOG.md; then\n  echo\
+        \ \"::warning::CHANGELOG.md has no '## Unreleased' heading, not renaming\"\nelse\n  sed -i \"\
+        0,/^## Unreleased\\$/s||## ${TAG_NAME}|\" CHANGELOG.md\n  git diff -- CHANGELOG.md\nfi\n"
+    - name: Create Pull Request
+      uses: peter-evans/create-pull-request@v8
+      with:
+        branch: post-release/${{ github.ref_name }}
+        base: master
+        commit-message: Update CHANGELOG and Quick Start templates
+        title: 'chore: post-release updates for ${{ github.ref_name }}'
+        body: 'Automated post-release updates for `${{ github.ref_name }}`:
+
+
+          - Rename `## Unreleased` in CHANGELOG.md to `## ${{ github.ref_name }}`
+
+          - Update Quick Start template SemanticVersion
+
+          '
+        add-paths: 'CHANGELOG.md
+
+          quick-start
+
+          '
